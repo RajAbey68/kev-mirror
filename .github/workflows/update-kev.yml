@@ -1,0 +1,37 @@
+name: update-kev
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch CISA KEV catalog
+        run: |
+          set -euo pipefail
+          URL="https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+          code=$(curl -s -o kev.tmp -w '%{http_code}' --max-time 90 "$URL" || true)
+          echo "direct_http=$code bytes=$(wc -c < kev.tmp 2>/dev/null || echo 0)"
+          if [ "$code" != "200" ] || ! python3 -c "import json;json.load(open('kev.tmp'))" 2>/dev/null; then
+            echo "direct fetch unusable, falling back to r.jina.ai"
+            curl -s --max-time 120 -H 'x-return-format: text' "https://r.jina.ai/$URL" -o kev.tmp
+          fi
+          python3 -c "import json;d=json.load(open('kev.tmp'));assert d.get('vulnerabilities');print('catalogVersion',d.get('catalogVersion'),'count',len(d['vulnerabilities']))"
+          mv kev.tmp known_exploited_vulnerabilities.json
+      - name: Commit if changed
+        run: |
+          git config user.name "kev-mirror bot"
+          git config user.email "actions@users.noreply.github.com"
+          if git diff --quiet -- known_exploited_vulnerabilities.json; then
+            echo "no change"
+          else
+            git add known_exploited_vulnerabilities.json
+            git commit -m "kev: $(python3 -c "import json;print(json.load(open('known_exploited_vulnerabilities.json'))['catalogVersion'])")"
+            git push
+          fi
